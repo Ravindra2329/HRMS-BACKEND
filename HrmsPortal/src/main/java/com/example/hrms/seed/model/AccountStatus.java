@@ -1,0 +1,1 @@
+package com.example.hrms.seed.model; public enum AccountStatus { PENDING, INACTIVE, ACTIVE }

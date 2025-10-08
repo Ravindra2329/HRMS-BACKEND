@@ -1,0 +1,1 @@
+package com.example.hrms.seed.dto; import jakarta.validation.constraints.NotBlank; import lombok.Data; @Data public class ActivateAccountRequest { @NotBlank private String password; }

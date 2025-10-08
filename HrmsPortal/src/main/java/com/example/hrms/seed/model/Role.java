@@ -1,0 +1,1 @@
+package com.example.hrms.seed.model; public enum Role { admin, hr, manager, employee }
