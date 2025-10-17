@@ -19,8 +19,6 @@ public class SeedApplication {
         SpringApplication.run(SeedApplication.class, args);
     }
 
-
-
     @Bean
     CommandLineRunner seed(EmployeeRepository repo, PasswordEncoder encoder) {
         return args -> {
@@ -30,7 +28,7 @@ public class SeedApplication {
                 e.setEmployeeId("CT-2329");
                 e.setName("Ravindra Admin");
                 e.setEmail("ravindraadmin@gmail.com");
-                e.setRole(Role.admin);
+                e.setRole(Role.admin); // keep as in your model
                 e.setDesignation("Administrator");
                 e.setDepartment("IT");
                 e.setStatus(AccountStatus.ACTIVE);

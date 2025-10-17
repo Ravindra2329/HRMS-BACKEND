@@ -1,24 +1,23 @@
+// src/main/java/com/example/hrms/leaves/LeaveService.java
 package com.example.hrms.seed.service;
 
-import com.example.hrms.seed.dto.leave.ApplyLeaveRequest;
-import com.example.hrms.seed.dto.leave.LeaveQuery;
-import com.example.hrms.seed.dto.leave.LeaveResponse;
+
+import com.example.hrms.seed.dto.leave.LeaveRequestCreateRequest;
+import com.example.hrms.seed.dto.leave.LeaveRequestDto;
+import com.example.hrms.seed.dto.leave.PageResponse;
 import com.example.hrms.seed.model.leave.LeaveRequest;
 import com.example.hrms.seed.model.leave.LeaveStatus;
-import com.example.hrms.seed.model.leave.RequestSource;
+import com.example.hrms.seed.model.leave.LeaveType;
 import com.example.hrms.seed.repository.LeaveRequestRepository;
-import com.example.hrms.seed.repository.LeaveSpecifications;
+import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.*;
-import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Objects;
-import java.util.stream.Stream;
 
 @Service
 @RequiredArgsConstructor
@@ -26,145 +25,55 @@ public class LeaveService {
 
     private final LeaveRequestRepository repo;
 
-    /** If username is already an employeeId, just return it. Replace with your real mapping if needed. */
-    public String resolveEmployeeId(String usernameOrEmail) {
-        return usernameOrEmail;
-    }
-
-    /* ============================ Employee ============================ */
-
-    public Page<LeaveRequest> getMinePage(String employeeId, Pageable pageable) {
-        return repo.findByForEmployeeIdOrderByCreatedAtDesc(employeeId, pageable);
-    }
-
-    public List<LeaveRequest> getMy(String employeeId) {
-        return getMinePage(employeeId, PageRequest.of(0, 200)).getContent();
+    public PageResponse<LeaveRequestDto> listByEmployee(String employeeId, int page, int size) {
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 500));
+        Page<LeaveRequest> p = repo.findByEmployeeIdOrderByCreatedAtDesc(employeeId, pageable);
+        List<LeaveRequestDto> items = p.getContent().stream().map(this::toDto).toList();
+        return new PageResponse<>(items, p.getNumber(), p.getSize(), p.getTotalElements(), p.getTotalPages());
     }
 
     @Transactional
-    public LeaveRequest applySelf(String empId, ApplyLeaveRequest req) {
-        validateWindow(empId, req.fromDate(), req.toDate());
-        var lr = buildNew(empId, empId, RequestSource.EMPLOYEE, req);
-        return repo.save(lr);
-    }
-
-    @Transactional
-    public LeaveRequest cancel(Long id, String requesterEmpId) {
-        var lr = getById(id);
-        if (!Objects.equals(lr.getForEmployeeId(), requesterEmpId)) {
-            throw new IllegalStateException("Not allowed to cancel others' leave");
+    public LeaveRequestDto createForEmployee(String employeeId, LeaveRequestCreateRequest req) {
+        LocalDate start = req.startDate();
+        LocalDate end = (req.endDate() != null) ? req.endDate() : req.startDate();
+        if (end.isBefore(start)) {
+            throw new IllegalArgumentException("\"endDate\" cannot be before \"startDate\"");
         }
-        if (lr.getStatus() != LeaveStatus.PENDING) {
-            throw new IllegalStateException("Only pending leaves can be cancelled");
-        }
-        lr.setStatus(LeaveStatus.CANCELLED);
-        return repo.save(lr);
-    }
 
-    /* ============================ HR/Admin ============================ */
-
-    @Transactional
-    public LeaveRequest applyOnBehalf(String hrEmpId, String targetEmpId, ApplyLeaveRequest req) {
-        validateWindow(targetEmpId, req.fromDate(), req.toDate());
-        var lr = buildNew(targetEmpId, hrEmpId, RequestSource.HR, req);
-        return repo.save(lr);
-    }
-
-    public Page<LeaveRequest> searchForHr(LeaveQuery q, Pageable pageable) {
-        // Spring Data 3.5+: avoid deprecated where(); use allOf/conjunction
-        @SuppressWarnings("unchecked")
-        Specification<LeaveRequest> spec = Specification.allOf(
-                Stream.<Specification<LeaveRequest>>of(
-                        LeaveSpecifications.byEmployeeIfPresent(q.employeeId()),
-                        LeaveSpecifications.status(q.status()),
-                        LeaveSpecifications.type(q.type()),
-                        LeaveSpecifications.dateOverlaps(q.from(), q.to())
-                ).filter(Objects::nonNull).toArray(Specification[]::new)
+        // Optional: block overlaps for PENDING/APPROVED
+        List<LeaveRequest> overlaps = repo.findByEmployeeIdAndStatusInAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                employeeId,
+                List.of(LeaveStatus.PENDING, LeaveStatus.APPROVED, LeaveStatus.SUBMITTED),
+                end, start
         );
-
-        Sort sort = pageable.getSort().isUnsorted()
-                ? Sort.by(Sort.Direction.DESC, "createdAt")
-                : pageable.getSort();
-
-        return repo.findAll(spec, PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort));
-    }
-
-    @Transactional
-    public LeaveRequest approve(Long id, String approverEmpId, String remark) {
-        var lr = getById(id);
-        if (lr.getStatus() != LeaveStatus.PENDING) {
-            throw new IllegalStateException("Only pending leaves can be approved");
+        if (!overlaps.isEmpty()) {
+            throw new IllegalStateException("Overlapping leave exists in PENDING/APPROVED/SUBMITTED state");
         }
-        lr.setStatus(LeaveStatus.APPROVED);
-        // lr.setApproverId(approverEmpId);
-        // lr.setApproverRemark(remark);
-        // lr.setApprovedAt(Instant.now());
-        return repo.save(lr);
-    }
 
-    @Transactional
-    public LeaveRequest reject(Long id, String approverEmpId, String remark) {
-        var lr = getById(id);
-        if (lr.getStatus() != LeaveStatus.PENDING) {
-            throw new IllegalStateException("Only pending leaves can be rejected");
-        }
-        lr.setStatus(LeaveStatus.REJECTED);
-        // lr.setApproverId(approverEmpId);
-        // lr.setApproverRemark(remark);
-        return repo.save(lr);
-    }
-
-    /* ============================ Common ============================ */
-
-    public LeaveRequest getById(Long id) {
-        return repo.findById(id).orElseThrow(() -> new IllegalArgumentException("Leave not found"));
-    }
-
-    private LeaveRequest buildNew(String forEmpId, String requestedById, RequestSource role, ApplyLeaveRequest req) {
-        int days = Math.toIntExact(ChronoUnit.DAYS.between(req.fromDate(), req.toDate()) + 1);
-        if (days <= 0) throw new IllegalArgumentException("Invalid date range");
-        return LeaveRequest.builder()
-                .forEmployeeId(forEmpId)
-                .requestedById(requestedById)
-                .requestedByRole(role)
-                .type(req.type())
+        LeaveRequest entity = LeaveRequest.builder()
+                .employeeId(employeeId)
+                .type(LeaveType.fromClient(req.type()))
+                .startDate(start)
+                .endDate(end)
+                .days((int) (end.toEpochDay() - start.toEpochDay()) + 1)
+                .reason(req.reason().trim())
                 .status(LeaveStatus.PENDING)
-                .fromDate(req.fromDate())
-                .toDate(req.toDate())
-                .days(days)
-                .reason(req.reason())
                 .build();
+
+        return toDto(repo.save(entity));
     }
 
-    private void validateWindow(String forEmpId, LocalDate from, LocalDate to) {
-        if (from == null || to == null)
-            throw new IllegalArgumentException("Dates required");
-        if (to.isBefore(from))
-            throw new IllegalArgumentException("toDate cannot be before fromDate");
-
-        boolean exists = repo.existsByForEmployeeIdAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-                forEmpId,
-                List.of(LeaveStatus.PENDING, LeaveStatus.APPROVED),
-                to, from
-        );
-        if (exists)
-            throw new IllegalStateException("Overlapping leave exists for employee");
-    }
-
-    /* ============================ Mapper ============================ */
-
-    public static LeaveResponse toDto(LeaveRequest e) {
-        return new LeaveResponse(
+    private LeaveRequestDto toDto(LeaveRequest e) {
+        return new LeaveRequestDto(
                 e.getId(),
-                e.getForEmployeeId(),
-                e.getRequestedById(),
-                e.getRequestedByRole().name(),
-                e.getType(),
-                e.getStatus(),
-                e.getFromDate(),
-                e.getToDate(),
+                e.getEmployeeId(),
+                e.getType().name(),          // your UI already title-cases if needed
+                e.getStartDate(),
+                e.getEndDate(),
                 e.getDays(),
                 e.getReason(),
+                e.getStatus().name().toLowerCase(), // UI expects lower for color mapping
+                e.getApproverName(),
                 e.getCreatedAt()
         );
     }

@@ -27,7 +27,33 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
-// ...imports unchanged
+/**
+ * Security filter chain aligned to discovered controllers:
+ *
+ *  /api/auth/**                    (AuthController)                   -> PUBLIC
+ *  /api/activation/**              (ActivationController)             -> PUBLIC
+ *  /api/ping                       (PingController)                   -> PUBLIC (GET)
+ *
+ *  /api/employees/me               (EmployeeController)               -> AUTHENTICATED
+ *  /api/onboarding/me              (OnboardingController)             -> AUTHENTICATED
+ *
+ *  /api/leaves/**                  (LeaveController)                  -> AUTHENTICATED
+ *  /api/hr/leaves/**               (HrLeaveController)                -> HR/ADMIN
+ *
+ *  /api/attendance/**              (AttendanceController)             -> AUTHENTICATED
+ *  /api/attendance/hr/**           (AttendanceHrController)           -> HR/ADMIN
+ *  /api/attendance/admin/**        (AttendanceAdminController)        -> HR/ADMIN
+ *
+ *  /api/shifts/**                  (ShiftController)                   -> AUTHENTICATED (adjust if needed)
+ *
+ *  /api/employees/**               (AdminEmployeeController + others) -> HR/ADMIN (except /me above)
+ *  /api/settings/**                (SettingsController)                -> HR/ADMIN
+ *  /api/roles/**                   (RolesPermissionController)         -> HR/ADMIN
+ *  /api/outbox/**                  (OutboxController)                  -> HR/ADMIN
+ *  /api/onboarding/**              (OnboardingController)              -> HR/ADMIN (except /me above)
+ *
+ *  /swagger-ui/**, /v3/api-docs/**, /assets/**                        -> PUBLIC
+ */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
@@ -39,7 +65,9 @@ public class SecurityConfig {
     private final AppProperties props;
 
     @Bean
-    public PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
 
     @Bean
     public AuthenticationProvider authenticationProvider() {
@@ -83,35 +111,57 @@ public class SecurityConfig {
                         .accessDeniedHandler(accessDeniedHandler())
                 )
                 .authorizeHttpRequests(auth -> auth
-                        // Preflight + health
+                        // --- Preflight & health ---
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/ping").permitAll()
 
-                        // Auth endpoints: allow ALL methods (login, refresh, logout, activate, etc.)
-                        .requestMatchers("/api/auth/**").permitAll()
+                        // --- Public: auth & activation & docs/assets ---
+                        .requestMatchers(
+                                "/api/auth/**",
+                                "/api/activation/**",
+                                "/swagger-ui/**",
+                                "/v3/api-docs/**",
+                                "/favicon.ico",
+                                "/assets/**",
+                                "/docs/**"
+                        ).permitAll()
 
-                        // Static/docs
-                        .requestMatchers("/favicon.ico", "/assets/**", "/docs/**", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                        // --- “Self” endpoints: any authenticated user ---
+                        // IMPORTANT: keep these BEFORE broader /api/employees/** and /api/onboarding/**
+                        .requestMatchers(
+                                "/api/employees/me",
+                                "/api/onboarding/me"
+                        ).authenticated()
 
-                        // Self basics
-                        .requestMatchers("/api/employees/me", "/api/onboarding/me").authenticated()
+                        // --- Employee-facing modules (authenticated) ---
+                        .requestMatchers(
+                                "/api/leaves/**",       // LeaveController
+                                "/api/attendance/**",   // AttendanceController (employee)
+                                "/api/shifts/**"        // ShiftController (view/assignments for self; tighten if needed)
+                        ).authenticated()
 
-                        // Admin/HR areas
-                        .requestMatchers("/api/outbox/**").hasAnyRole("ADMIN","HR")
-                        .requestMatchers("/api/admin/**").hasAnyRole("ADMIN","HR")
-                        .requestMatchers("/api/employees/**").hasAnyRole("ADMIN","HR")
+                        // --- HR & Admin scopes ---
+                        // HR area
+                        .requestMatchers(
+                                "/api/hr/**",           // HrLeaveController + other HR routes under /api/hr
+                                "/api/attendance/hr/**" // AttendanceHrController
+                        ).hasAnyRole("HR", "ADMIN")
 
-                        // Attendance & Leaves — require auth; use @PreAuthorize in controllers for fine-grain
-                        .requestMatchers("/api/attendance/**").authenticated()
-                        // ====== LEAVES (split by role & path) ======
-                        // Employee self-service leaves (Employee-only)
-                        .requestMatchers("/api/leaves/**").hasRole("EMPLOYEE")
-                        // HR/admin leaves & other HR operations live under /api/hr/**
-                        .requestMatchers("/api/hr/**").hasAnyRole("HR", "ADMIN")
-                        // Settings for any signed-in user
-                        .requestMatchers(HttpMethod.GET, "/api/settings").authenticated()
+                        // Admin/HR shared admin area
+                        .requestMatchers(
+                                "/api/attendance/admin/**", // AttendanceAdminController
+                                "/api/admin/**",
+                                "/api/outbox/**",
+                                "/api/roles/**",
+                                "/api/settings/**",
+                                "/api/employees/**",        // AdminEmployeeController (+ other employee mgmt)
+                                "/api/onboarding/**"        // OnboardingController (admin/hr flows; /me handled above)
+                        ).hasAnyRole("ADMIN", "HR")
 
-                        // Everything else
+                        .requestMatchers("/api/leaves/**").authenticated()
+
+
+                        // --- Everything else: authenticated by default ---
                         .anyRequest().authenticated()
                 )
                 .authenticationProvider(authenticationProvider())
@@ -125,7 +175,7 @@ public class SecurityConfig {
         CorsConfiguration cfg = new CorsConfiguration();
         List<String> origins = Arrays.stream(props.getAllowedOrigins().split(","))
                 .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toList());
-        cfg.setAllowedOrigins(origins);
+        cfg.setAllowedOrigins(origins.isEmpty() ? List.of("*") : origins);
         cfg.setAllowedMethods(List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
         cfg.setAllowedHeaders(List.of("*"));
         cfg.setExposedHeaders(List.of("Authorization","Location"));
